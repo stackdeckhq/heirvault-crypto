@@ -826,6 +826,165 @@ function verifyDekProof(dekPublicKey, message, signature) {
     return false;
   }
 }
+
+// src/hybrid-kem.ts
+import { sha256 as sha2562 } from "@noble/hashes/sha256";
+import { ml_kem768_x25519 } from "@noble/post-quantum/hybrid.js";
+var HYBRID_KEM_ALGORITHM = "X-Wing-AES-256-GCM";
+var HYBRID_KEM_PUBLIC_KEY_BYTES = 1216;
+var HYBRID_KEM_SECRET_KEY_BYTES = 32;
+var HYBRID_KEM_CIPHERTEXT_BYTES = 1120;
+var HKDF_INFO_HYBRID_WRAP = "heirvault-xwing-wrap-v1";
+function toArrayBuffer5(bytes) {
+  return bytes.buffer.slice(
+    bytes.byteOffset,
+    bytes.byteOffset + bytes.byteLength
+  );
+}
+function buildWrapAad(kemCiphertextB64, additionalData) {
+  return JSON.stringify([
+    HYBRID_KEM_ALGORITHM,
+    kemCiphertextB64,
+    additionalData ?? ""
+  ]);
+}
+async function deriveHybridWrappingKey(sharedSecret) {
+  const kekBytes = await hkdfExpand(sharedSecret, HKDF_INFO_HYBRID_WRAP, 32);
+  try {
+    return await crypto.subtle.importKey(
+      "raw",
+      toArrayBuffer5(kekBytes),
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+  } finally {
+    kekBytes.fill(0);
+  }
+}
+function generateHybridKemKeyPair() {
+  const { publicKey, secretKey } = ml_kem768_x25519.keygen();
+  try {
+    return {
+      algorithm: HYBRID_KEM_ALGORITHM,
+      publicKey: bytesToBase64(publicKey),
+      secretKey: bytesToBase64(secretKey)
+    };
+  } finally {
+    secretKey.fill(0);
+  }
+}
+function isValidHybridKemPublicKey(publicKeyB64) {
+  try {
+    return base64ToBytes(publicKeyB64).length === HYBRID_KEM_PUBLIC_KEY_BYTES;
+  } catch {
+    return false;
+  }
+}
+function isValidHybridKemSecretKey(secretKeyB64) {
+  try {
+    return base64ToBytes(secretKeyB64).length === HYBRID_KEM_SECRET_KEY_BYTES;
+  } catch {
+    return false;
+  }
+}
+function publicKeySafetyCode(publicKeyB64) {
+  const keyBytes = base64ToBytes(publicKeyB64);
+  if (keyBytes.length === 0) {
+    throw new Error("Public key is empty");
+  }
+  const digest = sha2562(keyBytes);
+  const hex = Array.from(digest.subarray(0, 16)).map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return (hex.match(/.{1,4}/g) ?? []).join(" ");
+}
+async function wrapKeyHybrid(rawKey, recipientPublicKeyB64, options) {
+  const publicKeyBytes = base64ToBytes(recipientPublicKeyB64);
+  if (publicKeyBytes.length !== HYBRID_KEM_PUBLIC_KEY_BYTES) {
+    throw new Error(
+      `Invalid X-Wing public key length: ${publicKeyBytes.length}`
+    );
+  }
+  const { cipherText, sharedSecret } = ml_kem768_x25519.encapsulate(publicKeyBytes);
+  try {
+    const kemCiphertext = bytesToBase64(cipherText);
+    const wrappingKey = await deriveHybridWrappingKey(sharedSecret);
+    const encrypted = await encryptBinary(rawKey, wrappingKey, {
+      additionalData: buildWrapAad(kemCiphertext, options?.additionalData)
+    });
+    return {
+      algorithm: HYBRID_KEM_ALGORITHM,
+      kemCiphertext,
+      ciphertext: bytesToBase64(encrypted.ciphertext),
+      iv: encrypted.iv
+    };
+  } finally {
+    sharedSecret.fill(0);
+  }
+}
+async function unwrapKeyHybrid(wrap, recipientSecretKeyB64, options) {
+  if (wrap.algorithm !== HYBRID_KEM_ALGORITHM) {
+    throw new Error("Unsupported hybrid key wrap algorithm");
+  }
+  const kemCiphertextBytes = base64ToBytes(wrap.kemCiphertext);
+  if (kemCiphertextBytes.length !== HYBRID_KEM_CIPHERTEXT_BYTES) {
+    throw new Error(
+      `Invalid X-Wing ciphertext length: ${kemCiphertextBytes.length}`
+    );
+  }
+  const secretKeyBytes = base64ToBytes(recipientSecretKeyB64);
+  if (secretKeyBytes.length !== HYBRID_KEM_SECRET_KEY_BYTES) {
+    secretKeyBytes.fill(0);
+    throw new Error(
+      `Invalid X-Wing secret key length: ${secretKeyBytes.length}`
+    );
+  }
+  let sharedSecret = null;
+  try {
+    sharedSecret = ml_kem768_x25519.decapsulate(
+      kemCiphertextBytes,
+      secretKeyBytes
+    );
+    const wrappingKey = await deriveHybridWrappingKey(sharedSecret);
+    return await decryptBinary(
+      base64ToBytes(wrap.ciphertext),
+      wrap.iv,
+      wrappingKey,
+      {
+        additionalData: buildWrapAad(
+          wrap.kemCiphertext,
+          options?.additionalData
+        )
+      }
+    );
+  } finally {
+    secretKeyBytes.fill(0);
+    sharedSecret?.fill(0);
+  }
+}
+function isNonEmptyString2(value) {
+  return typeof value === "string" && value.length > 0;
+}
+function parseHybridKeyWrap(raw) {
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("Invalid hybrid key wrap JSON");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("Invalid hybrid key wrap shape");
+  }
+  const wrap = parsed;
+  if (wrap.algorithm !== HYBRID_KEM_ALGORITHM || !isNonEmptyString2(wrap.kemCiphertext) || !isNonEmptyString2(wrap.ciphertext) || !isNonEmptyString2(wrap.iv)) {
+    throw new Error("Invalid hybrid key wrap fields");
+  }
+  return {
+    algorithm: HYBRID_KEM_ALGORITHM,
+    kemCiphertext: wrap.kemCiphertext,
+    ciphertext: wrap.ciphertext,
+    iv: wrap.iv
+  };
+}
 export {
   ARGON2_ITERATIONS,
   ARGON2_KEY_LENGTH,
@@ -834,8 +993,13 @@ export {
   ARGON2_SALT_LENGTH,
   HKDF_INFO_AUTH,
   HKDF_INFO_DEVICE,
+  HKDF_INFO_HYBRID_WRAP,
   HKDF_INFO_RECOVERY_AUTH,
   HKDF_INFO_VAULT_KEK,
+  HYBRID_KEM_ALGORITHM,
+  HYBRID_KEM_CIPHERTEXT_BYTES,
+  HYBRID_KEM_PUBLIC_KEY_BYTES,
+  HYBRID_KEM_SECRET_KEY_BYTES,
   PASSWORD_HARD_MAX_BYTES,
   PASSWORD_MAX_LENGTH,
   PASSWORD_MIN_LENGTH,
@@ -865,6 +1029,7 @@ export {
   encryptUtf8,
   encryptVaultSecret,
   exportDekRaw,
+  generateHybridKemKeyPair,
   generateRecoveryPhrase,
   generateVaultDek,
   generateVaultIdentity,
@@ -874,13 +1039,17 @@ export {
   importDekFromRaw,
   isCommonWeakPassword,
   isPasswordPolicySatisfied,
+  isValidHybridKemPublicKey,
+  isValidHybridKemSecretKey,
   isValidRecoveryPhrase,
   normalizePassword,
   normalizeRecoveryPhrase,
+  parseHybridKeyWrap,
   parseKeyWrap,
   parseVaultCrypto,
   passwordPolicyErrorMessage,
   preparePasswordForKdf,
+  publicKeySafetyCode,
   randomRecoverySalt,
   randomSaltArgon2,
   rewrapDekWithPassword,
@@ -895,12 +1064,14 @@ export {
   unlockVaultCrypto,
   unwrapDekWithKek,
   unwrapDekWithSecret,
+  unwrapKeyHybrid,
   utf8BytesToString,
   vaultFieldAad,
   vaultIdentityAad,
   verifyDekProof,
   wrapDekWithKek,
   wrapDekWithRecoveryPhrase,
-  wrapDekWithSecret
+  wrapDekWithSecret,
+  wrapKeyHybrid
 };
 //# sourceMappingURL=index.js.map

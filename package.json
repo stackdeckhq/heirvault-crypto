@@ -1,7 +1,7 @@
 {
   "name": "@heirvault/crypto",
-  "version": "0.6.0",
-  "description": "Client-side live vault cryptography for HeirVault (AES-256-GCM, Argon2id, HKDF, BIP39 recovery, proof-of-DEK)",
+  "version": "0.7.0",
+  "description": "Client-side live vault cryptography for HeirVault (AES-256-GCM, Argon2id, HKDF, BIP39 recovery, proof-of-DEK, X-Wing hybrid KEM)",
   "license": "Apache-2.0",
   "author": "TrueWear, LLC",
   "repository": {
@@ -52,6 +52,10 @@
     "./vault-identity": {
       "types": "./dist/vault-identity.d.ts",
       "import": "./dist/vault-identity.js"
+    },
+    "./hybrid-kem": {
+      "types": "./dist/hybrid-kem.d.ts",
+      "import": "./dist/hybrid-kem.js"
     }
   },
   "files": [
@@ -74,6 +78,7 @@
   "dependencies": {
     "@noble/curves": "^1.9.7",
     "@noble/hashes": "^1.8.0",
+    "@noble/post-quantum": "0.7.1",
     "@scure/bip39": "^2.2.0"
   },
   "devDependencies": {

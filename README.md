@@ -29,6 +29,7 @@ Requires a Web Crypto environment (`crypto.subtle` and `crypto.getRandomValues`)
 | Domain separation | HKDF-SHA-256 with empty salt and fixed info strings |
 | Recovery | BIP39 mnemonic wrapping the vault DEK (`@scure/bip39`) |
 | Proof-of-DEK | ECDSA P-256 (`@noble/curves`); private key AES-GCM-wrapped under the vault DEK |
+| Hybrid KEM key wrap | X-Wing (ML-KEM-768 + X25519 via `@noble/post-quantum`) + HKDF-SHA-256 + AES-256-GCM (`@heirvault/crypto/hybrid-kem`) |
 
 HKDF info strings:
 
