@@ -1,20 +1,22 @@
 // src/encoding.ts
+var BASE64_CHUNK_SIZE = 32768;
 function bytesToBase64(bytes) {
   if (typeof Buffer !== "undefined") {
     return Buffer.from(bytes).toString("base64");
   }
-  let binary = "";
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
+  const chunks = [];
+  for (let i = 0; i < bytes.length; i += BASE64_CHUNK_SIZE) {
+    const slice = bytes.subarray(i, i + BASE64_CHUNK_SIZE);
+    chunks.push(String.fromCharCode(...slice));
   }
-  return btoa(binary);
+  return btoa(chunks.join(""));
 }
 var BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
 function base64ToBytes(base64) {
+  if (base64.length % 4 !== 0 || !BASE64_PATTERN.test(base64)) {
+    throw new Error("Invalid base64 input");
+  }
   if (typeof Buffer !== "undefined") {
-    if (base64.length % 4 !== 0 || !BASE64_PATTERN.test(base64)) {
-      throw new Error("Invalid base64 input");
-    }
     return new Uint8Array(Buffer.from(base64, "base64"));
   }
   const binary = atob(base64);
@@ -113,24 +115,32 @@ async function deriveStretchedKeyBytesAsync(password, salt) {
   const passwordBytes = new TextEncoder().encode(
     preparePasswordForKdf(password)
   );
-  return new Uint8Array(
-    await argon2idAsync(passwordBytes, salt, {
-      t: ARGON2_ITERATIONS,
-      m: ARGON2_MEMORY_KIB,
-      p: ARGON2_PARALLELISM,
-      dkLen: ARGON2_KEY_LENGTH
-    })
-  );
+  try {
+    return new Uint8Array(
+      await argon2idAsync(passwordBytes, salt, {
+        t: ARGON2_ITERATIONS,
+        m: ARGON2_MEMORY_KIB,
+        p: ARGON2_PARALLELISM,
+        dkLen: ARGON2_KEY_LENGTH
+      })
+    );
+  } finally {
+    passwordBytes.fill(0);
+  }
 }
 async function deriveVaultKeyArgon2(password, salt, deriveStretchedKey = deriveStretchedKeyBytesAsync) {
   const keyBytes = await deriveStretchedKey(password, salt);
-  return crypto.subtle.importKey(
-    "raw",
-    toArrayBuffer2(keyBytes),
-    { name: "AES-GCM", length: 256 },
-    false,
-    ["encrypt", "decrypt"]
-  );
+  try {
+    return await crypto.subtle.importKey(
+      "raw",
+      toArrayBuffer2(keyBytes),
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+  } finally {
+    keyBytes.fill(0);
+  }
 }
 function randomSaltArgon2() {
   const salt = new Uint8Array(ARGON2_SALT_LENGTH);
@@ -220,11 +230,20 @@ async function importDekFromRaw(raw, extractable = true) {
 }
 async function wrapDekWithKek(dek, kek, options) {
   const raw = await exportDekRaw(dek);
-  return encryptUtf8(bytesToBase64(raw), kek, options);
+  try {
+    return await encryptUtf8(bytesToBase64(raw), kek, options);
+  } finally {
+    raw.fill(0);
+  }
 }
 async function unwrapDekWithKek(wrap, kek, options) {
   const rawB64 = await decryptUtf8(wrap, kek, options);
-  return importDekFromRaw(base64ToBytes(rawB64));
+  const raw = base64ToBytes(rawB64);
+  try {
+    return await importDekFromRaw(raw);
+  } finally {
+    raw.fill(0);
+  }
 }
 async function createVaultCrypto(password, options) {
   const deriveStretchedKey = options?.deriveStretchedKey ?? deriveStretchedKeyBytesAsync;
@@ -233,7 +252,9 @@ async function createVaultCrypto(password, options) {
   const vaultKek = await deriveVaultKek(stretchedKey);
   const opaquePassword = await deriveOpaquePassword(stretchedKey);
   const dek = await generateVaultDek();
-  const wrap = await wrapDekWithKek(dek, vaultKek);
+  const wrap = await wrapDekWithKek(dek, vaultKek, {
+    additionalData: options?.additionalData
+  });
   const vaultCrypto = {
     version: 2,
     accountSalt: serializeArgon2Salt(accountSalt),
@@ -274,16 +295,26 @@ async function unlockVaultCrypto(password, cryptoBlob, options) {
   assertSupportedArgon2Params(cryptoBlob);
   const accountSalt = deserializeArgon2Salt(cryptoBlob.accountSalt);
   const stretchedKey = await deriveStretchedKey(password, accountSalt);
-  const vaultKek = await deriveVaultKek(stretchedKey);
-  const opaquePassword = await deriveOpaquePassword(stretchedKey);
-  const dek = await unwrapDekWithKek(cryptoBlob.vaultKeyWrap, vaultKek);
-  return { dek, opaquePassword, vaultKek };
+  try {
+    const vaultKek = await deriveVaultKek(stretchedKey);
+    const opaquePassword = await deriveOpaquePassword(stretchedKey);
+    const dek = await unwrapDekWithKek(cryptoBlob.vaultKeyWrap, vaultKek, {
+      additionalData: options?.additionalData
+    });
+    return { dek, opaquePassword, vaultKek };
+  } finally {
+    stretchedKey.fill(0);
+  }
 }
 async function deriveOpaquePasswordForLogin(password, accountSaltB64, options) {
   const deriveStretchedKey = options?.deriveStretchedKey ?? deriveStretchedKeyBytesAsync;
   const accountSalt = deserializeArgon2Salt(accountSaltB64);
   const stretchedKey = await deriveStretchedKey(password, accountSalt);
-  return deriveOpaquePassword(stretchedKey);
+  try {
+    return await deriveOpaquePassword(stretchedKey);
+  } finally {
+    stretchedKey.fill(0);
+  }
 }
 async function rewrapDekWithPassword(dek, newPassword, options) {
   const deriveStretchedKey = options?.deriveStretchedKey ?? deriveStretchedKeyBytesAsync;
@@ -291,7 +322,9 @@ async function rewrapDekWithPassword(dek, newPassword, options) {
   const stretchedKey = await deriveStretchedKey(newPassword, accountSalt);
   const vaultKek = await deriveVaultKek(stretchedKey);
   const opaquePassword = await deriveOpaquePassword(stretchedKey);
-  const wrap = await wrapDekWithKek(dek, vaultKek);
+  const wrap = await wrapDekWithKek(dek, vaultKek, {
+    additionalData: options?.additionalData
+  });
   const vaultCrypto = {
     version: 2,
     accountSalt: serializeArgon2Salt(accountSalt),
@@ -314,11 +347,39 @@ async function rewrapDekWithPassword(dek, newPassword, options) {
   };
 }
 function parseVaultCrypto(encryptedVaultKey) {
-  const parsed = JSON.parse(encryptedVaultKey);
-  if (typeof parsed === "object" && parsed !== null && "version" in parsed && parsed.version === 2 && "vaultKeyWrap" in parsed && "accountSalt" in parsed) {
-    return parsed;
+  let parsed;
+  try {
+    parsed = JSON.parse(encryptedVaultKey);
+  } catch {
+    throw new Error("Invalid vault crypto JSON");
   }
-  throw new Error("Unsupported vault crypto format");
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("Unsupported vault crypto format");
+  }
+  const blob = parsed;
+  if (blob.version !== 2) {
+    throw new Error("Unsupported vault crypto format");
+  }
+  const wrap = blob.vaultKeyWrap;
+  if (typeof wrap !== "object" || wrap === null || Array.isArray(wrap)) {
+    throw new Error("Invalid vault crypto fields");
+  }
+  const keyWrap = wrap;
+  if (!isNonEmptyString(blob.accountSalt) || blob.kdf !== "argon2id" || !isPositiveInteger(blob.memory) || !isPositiveInteger(blob.iterations) || !isPositiveInteger(blob.parallelism) || !isNonEmptyString(keyWrap.ciphertext) || !isNonEmptyString(keyWrap.iv)) {
+    throw new Error("Invalid vault crypto fields");
+  }
+  return {
+    version: 2,
+    accountSalt: blob.accountSalt,
+    kdf: "argon2id",
+    memory: blob.memory,
+    iterations: blob.iterations,
+    parallelism: blob.parallelism,
+    vaultKeyWrap: {
+      ciphertext: keyWrap.ciphertext,
+      iv: keyWrap.iv
+    }
+  };
 }
 function serializeVaultCrypto(crypto2) {
   return JSON.stringify(crypto2);
@@ -362,10 +423,16 @@ function parseKeyWrap(raw) {
     iv: wrap.iv
   };
 }
-async function wrapDekWithSecret(dek, secret) {
+async function wrapDekWithSecret(dek, secret, options) {
   const salt = randomSaltArgon2();
-  const kek = await deriveVaultKeyArgon2(secret, salt);
-  const payload = await wrapDekWithKek(dek, kek);
+  const kek = await deriveVaultKeyArgon2(
+    secret,
+    salt,
+    options?.deriveStretchedKey
+  );
+  const payload = await wrapDekWithKek(dek, kek, {
+    additionalData: options?.additionalData
+  });
   return {
     salt: serializeArgon2Salt(salt),
     iterations: ARGON2_ITERATIONS,
@@ -376,13 +443,18 @@ async function wrapDekWithSecret(dek, secret) {
     iv: payload.iv
   };
 }
-async function unwrapDekWithSecret(wrap, secret) {
+async function unwrapDekWithSecret(wrap, secret, options) {
   assertSupportedArgon2Params(wrap);
   const kek = await deriveVaultKeyArgon2(
     secret,
-    deserializeArgon2Salt(wrap.salt)
+    deserializeArgon2Salt(wrap.salt),
+    options?.deriveStretchedKey
   );
-  return unwrapDekWithKek({ ciphertext: wrap.ciphertext, iv: wrap.iv }, kek);
+  return unwrapDekWithKek(
+    { ciphertext: wrap.ciphertext, iv: wrap.iv },
+    kek,
+    { additionalData: options?.additionalData }
+  );
 }
 async function encryptVaultSecret(plaintext, vaultKey, options) {
   return encryptUtf8(plaintext, vaultKey, options);

@@ -76,7 +76,7 @@ describe('vault crypto', () => {
     expect(await decryptVaultSecret(payload, created.dek)).toBe('for-heir')
   }, 90_000)
 
-  it('parseVaultCrypto accepts version 2 only', () => {
+  it('parseVaultCrypto accepts version 2 only and validates every field', () => {
     const v2 = serializeVaultCrypto({
       version: 2,
       accountSalt: 'YQ==',
@@ -90,6 +90,90 @@ describe('vault crypto', () => {
     expect(() =>
       parseVaultCrypto(JSON.stringify({ salt: 'x', kdf: 'argon2id' }))
     ).toThrow(/Unsupported vault crypto/)
+    expect(() => parseVaultCrypto('{not-json')).toThrow(/Invalid vault crypto JSON/)
+    expect(() =>
+      parseVaultCrypto(
+        JSON.stringify({
+          version: 2,
+          accountSalt: '',
+          kdf: 'argon2id',
+          memory: 65536,
+          iterations: 3,
+          parallelism: 4,
+          vaultKeyWrap: { ciphertext: 'c', iv: 'i' },
+        })
+      )
+    ).toThrow(/Invalid vault crypto fields/)
+    expect(() =>
+      parseVaultCrypto(
+        JSON.stringify({
+          version: 2,
+          accountSalt: 'YQ==',
+          kdf: 'argon2id',
+          memory: -1,
+          iterations: 3,
+          parallelism: 4,
+          vaultKeyWrap: { ciphertext: 'c', iv: 'i' },
+        })
+      )
+    ).toThrow(/Invalid vault crypto fields/)
+    expect(() =>
+      parseVaultCrypto(
+        JSON.stringify({
+          version: 2,
+          accountSalt: 'YQ==',
+          kdf: 'argon2id',
+          memory: 65536,
+          iterations: 3,
+          parallelism: 4,
+          vaultKeyWrap: { ciphertext: 'c' },
+        })
+      )
+    ).toThrow(/Invalid vault crypto fields/)
+  })
+
+  it('supports optional AAD on vault and secret DEK wraps and injectable deriver on secret wraps', async () => {
+    const calls: string[] = []
+    const fastDeriver = async (pw: string, salt: Uint8Array) => {
+      calls.push(pw)
+      const out = new Uint8Array(32)
+      out.set(salt.subarray(0, 16), 0)
+      out[31] = pw.length
+      return out
+    }
+    const created = await createVaultCrypto('aad-test-password', {
+      deriveStretchedKey: fastDeriver,
+      additionalData: 'vault:v1',
+    })
+    const unlocked = await unlockVaultCrypto(
+      'aad-test-password',
+      created.vaultCrypto,
+      { deriveStretchedKey: fastDeriver, additionalData: 'vault:v1' }
+    )
+    expect(unlocked.dek).toBeDefined()
+    await expect(
+      unlockVaultCrypto('aad-test-password', created.vaultCrypto, {
+        deriveStretchedKey: fastDeriver,
+        additionalData: 'vault:v2',
+      })
+    ).rejects.toThrow()
+
+    const wrap = await wrapDekWithSecret(created.dek, 'secret-1', {
+      deriveStretchedKey: fastDeriver,
+      additionalData: 'recipient:r1',
+    })
+    expect(calls).toContain('secret-1')
+    const unwrapped = await unwrapDekWithSecret(wrap, 'secret-1', {
+      deriveStretchedKey: fastDeriver,
+      additionalData: 'recipient:r1',
+    })
+    expect(unwrapped).toBeDefined()
+    await expect(
+      unwrapDekWithSecret(wrap, 'secret-1', {
+        deriveStretchedKey: fastDeriver,
+        additionalData: 'recipient:r2',
+      })
+    ).rejects.toThrow()
   })
 
   it('rejects weakened Argon2 params on unlock', async () => {

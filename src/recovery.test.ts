@@ -86,6 +86,13 @@ describe('recovery kit', () => {
     ).rejects.toThrow()
   })
 
+  it('rejects non-BIP39 recovery phrases when wrapping a DEK', async () => {
+    const dek = await generateVaultDek()
+    await expect(
+      wrapDekWithRecoveryPhrase(dek, 'my weak custom phrase')
+    ).rejects.toThrow(/valid BIP39 mnemonic/)
+  })
+
   it('imports the unlocked DEK as a usable AES-GCM key', async () => {
     const dek = await generateVaultDek()
     const phrase = generateRecoveryPhrase(12)

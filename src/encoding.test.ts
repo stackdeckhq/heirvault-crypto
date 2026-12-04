@@ -26,4 +26,8 @@ describe('encoding', () => {
   it('rejects base64 with invalid characters', () => {
     expect(() => base64ToBytes('abc!@#$')).toThrow('Invalid base64 input')
   })
+
+  it('rejects base64 with embedded whitespace', () => {
+    expect(() => base64ToBytes('Y Q==')).toThrow('Invalid base64 input')
+  })
 })

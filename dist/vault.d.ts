@@ -47,6 +47,7 @@ type PasswordDerivedMaterial = {
 declare function createVaultCrypto(password: string, options?: {
     accountSaltB64?: string;
     deriveStretchedKey?: StretchedKeyDeriver;
+    additionalData?: string;
 }): Promise<PasswordDerivedMaterial>;
 /**
  * Reject unknown or weakened Argon2 suites.
@@ -72,6 +73,7 @@ declare function assertSupportedArgon2Params(cryptoBlob: {
 /** Unlock vault DEK from password + stored crypto blob. */
 declare function unlockVaultCrypto(password: string, cryptoBlob: VaultCrypto, options?: {
     deriveStretchedKey?: StretchedKeyDeriver;
+    additionalData?: string;
 }): Promise<{
     dek: VaultDek;
     opaquePassword: string;
@@ -84,14 +86,21 @@ declare function deriveOpaquePasswordForLogin(password: string, accountSaltB64: 
 /** Rewrap DEK under a new password (password change / recovery reset). */
 declare function rewrapDekWithPassword(dek: VaultDek, newPassword: string, options?: {
     deriveStretchedKey?: StretchedKeyDeriver;
+    additionalData?: string;
 }): Promise<PasswordDerivedMaterial>;
 declare function parseVaultCrypto(encryptedVaultKey: string): VaultCrypto;
 declare function serializeVaultCrypto(crypto: VaultCrypto): string;
 declare function serializeKeyWrap(wrap: KeyWrap): string;
 declare function parseKeyWrap(raw: string): KeyWrap;
 /** Build a KeyWrap for recipient/device using Argon2id KEK from a secret. */
-declare function wrapDekWithSecret(dek: VaultDek, secret: string): Promise<KeyWrap>;
-declare function unwrapDekWithSecret(wrap: KeyWrap, secret: string): Promise<VaultDek>;
+declare function wrapDekWithSecret(dek: VaultDek, secret: string, options?: {
+    deriveStretchedKey?: StretchedKeyDeriver;
+    additionalData?: string;
+}): Promise<KeyWrap>;
+declare function unwrapDekWithSecret(wrap: KeyWrap, secret: string, options?: {
+    deriveStretchedKey?: StretchedKeyDeriver;
+    additionalData?: string;
+}): Promise<VaultDek>;
 /**
  * Encrypt a vault field under the vault key.
  *

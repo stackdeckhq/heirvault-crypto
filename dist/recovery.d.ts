@@ -55,7 +55,9 @@ declare function deserializeRecoverySalt(encoded: string): Uint8Array;
  * emergency kits printed before recovery sign-in existed stay unlockable.
  */
 declare function deriveRecoveryOpaquePassword(phrase: string, recoverySaltB64: string): Promise<string>;
-declare function wrapDekWithRecoveryPhrase(dek: VaultDek, phrase: string, deriveStretchedKey?: StretchedKeyDeriver): Promise<KeyWrap>;
+declare function wrapDekWithRecoveryPhrase(dek: VaultDek, phrase: string, deriveStretchedKey?: StretchedKeyDeriver, options?: {
+    additionalData?: string;
+}): Promise<KeyWrap>;
 type RecoveryUnlockResult = {
     dek: VaultDek;
     /**
@@ -76,7 +78,11 @@ type RecoveryUnlockResult = {
  * permanent, costing a second full 64 MiB derivation on every failed unlock
  * of a non-canonical phrase.
  */
-declare function unlockDekWithRecoveryDetailed(phrase: string, wrap: KeyWrap, deriveStretchedKey?: StretchedKeyDeriver): Promise<RecoveryUnlockResult>;
-declare function unlockDekWithRecovery(phrase: string, wrap: KeyWrap, deriveStretchedKey?: StretchedKeyDeriver): Promise<VaultDek>;
+declare function unlockDekWithRecoveryDetailed(phrase: string, wrap: KeyWrap, deriveStretchedKey?: StretchedKeyDeriver, options?: {
+    additionalData?: string;
+}): Promise<RecoveryUnlockResult>;
+declare function unlockDekWithRecovery(phrase: string, wrap: KeyWrap, deriveStretchedKey?: StretchedKeyDeriver, options?: {
+    additionalData?: string;
+}): Promise<VaultDek>;
 
 export { RECOVERY_SALT_LENGTH, type RecoveryUnlockResult, assertGeneratedRecoveryPhrase, deriveRecoveryOpaquePassword, deserializeRecoverySalt, generateRecoveryPhrase, isValidRecoveryPhrase, normalizeRecoveryPhrase, randomRecoverySalt, unlockDekWithRecovery, unlockDekWithRecoveryDetailed, wrapDekWithRecoveryPhrase };

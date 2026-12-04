@@ -80,7 +80,11 @@ export async function wrapDekWithKek(
   options?: { additionalData?: string }
 ): Promise<EncryptedPayload> {
   const raw = await exportDekRaw(dek)
-  return encryptUtf8(bytesToBase64(raw), kek, options)
+  try {
+    return await encryptUtf8(bytesToBase64(raw), kek, options)
+  } finally {
+    raw.fill(0)
+  }
 }
 
 export async function unwrapDekWithKek(
@@ -89,7 +93,12 @@ export async function unwrapDekWithKek(
   options?: { additionalData?: string }
 ): Promise<VaultDek> {
   const rawB64 = await decryptUtf8(wrap, kek, options)
-  return importDekFromRaw(base64ToBytes(rawB64))
+  const raw = base64ToBytes(rawB64)
+  try {
+    return await importDekFromRaw(raw)
+  } finally {
+    raw.fill(0)
+  }
 }
 
 export type PasswordDerivedMaterial = {
@@ -107,6 +116,7 @@ export async function createVaultCrypto(
   options?: {
     accountSaltB64?: string
     deriveStretchedKey?: StretchedKeyDeriver
+    additionalData?: string
   }
 ): Promise<PasswordDerivedMaterial> {
   const deriveStretchedKey =
@@ -118,7 +128,9 @@ export async function createVaultCrypto(
   const vaultKek = await deriveVaultKek(stretchedKey)
   const opaquePassword = await deriveOpaquePassword(stretchedKey)
   const dek = await generateVaultDek()
-  const wrap = await wrapDekWithKek(dek, vaultKek)
+  const wrap = await wrapDekWithKek(dek, vaultKek, {
+    additionalData: options?.additionalData,
+  })
   const vaultCrypto: VaultCrypto = {
     version: 2,
     accountSalt: serializeArgon2Salt(accountSalt),
@@ -189,17 +201,26 @@ export function assertSupportedArgon2Params(cryptoBlob: {
 export async function unlockVaultCrypto(
   password: string,
   cryptoBlob: VaultCrypto,
-  options?: { deriveStretchedKey?: StretchedKeyDeriver }
+  options?: {
+    deriveStretchedKey?: StretchedKeyDeriver
+    additionalData?: string
+  }
 ): Promise<{ dek: VaultDek; opaquePassword: string; vaultKek: CryptoKey }> {
   const deriveStretchedKey =
     options?.deriveStretchedKey ?? deriveStretchedKeyBytesAsync
   assertSupportedArgon2Params(cryptoBlob)
   const accountSalt = deserializeArgon2Salt(cryptoBlob.accountSalt)
   const stretchedKey = await deriveStretchedKey(password, accountSalt)
-  const vaultKek = await deriveVaultKek(stretchedKey)
-  const opaquePassword = await deriveOpaquePassword(stretchedKey)
-  const dek = await unwrapDekWithKek(cryptoBlob.vaultKeyWrap, vaultKek)
-  return { dek, opaquePassword, vaultKek }
+  try {
+    const vaultKek = await deriveVaultKek(stretchedKey)
+    const opaquePassword = await deriveOpaquePassword(stretchedKey)
+    const dek = await unwrapDekWithKek(cryptoBlob.vaultKeyWrap, vaultKek, {
+      additionalData: options?.additionalData,
+    })
+    return { dek, opaquePassword, vaultKek }
+  } finally {
+    stretchedKey.fill(0)
+  }
 }
 
 /** Derive OPAQUE password only (login without unwrap). */
@@ -212,14 +233,21 @@ export async function deriveOpaquePasswordForLogin(
     options?.deriveStretchedKey ?? deriveStretchedKeyBytesAsync
   const accountSalt = deserializeArgon2Salt(accountSaltB64)
   const stretchedKey = await deriveStretchedKey(password, accountSalt)
-  return deriveOpaquePassword(stretchedKey)
+  try {
+    return await deriveOpaquePassword(stretchedKey)
+  } finally {
+    stretchedKey.fill(0)
+  }
 }
 
 /** Rewrap DEK under a new password (password change / recovery reset). */
 export async function rewrapDekWithPassword(
   dek: VaultDek,
   newPassword: string,
-  options?: { deriveStretchedKey?: StretchedKeyDeriver }
+  options?: {
+    deriveStretchedKey?: StretchedKeyDeriver
+    additionalData?: string
+  }
 ): Promise<PasswordDerivedMaterial> {
   const deriveStretchedKey =
     options?.deriveStretchedKey ?? deriveStretchedKeyBytesAsync
@@ -227,7 +255,9 @@ export async function rewrapDekWithPassword(
   const stretchedKey = await deriveStretchedKey(newPassword, accountSalt)
   const vaultKek = await deriveVaultKek(stretchedKey)
   const opaquePassword = await deriveOpaquePassword(stretchedKey)
-  const wrap = await wrapDekWithKek(dek, vaultKek)
+  const wrap = await wrapDekWithKek(dek, vaultKek, {
+    additionalData: options?.additionalData,
+  })
   const vaultCrypto: VaultCrypto = {
     version: 2,
     accountSalt: serializeArgon2Salt(accountSalt),
@@ -251,18 +281,55 @@ export async function rewrapDekWithPassword(
 }
 
 export function parseVaultCrypto(encryptedVaultKey: string): VaultCrypto {
-  const parsed: unknown = JSON.parse(encryptedVaultKey)
-  if (
-    typeof parsed === 'object' &&
-    parsed !== null &&
-    'version' in parsed &&
-    (parsed as { version: unknown }).version === 2 &&
-    'vaultKeyWrap' in parsed &&
-    'accountSalt' in parsed
-  ) {
-    return parsed as VaultCrypto
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(encryptedVaultKey)
+  } catch {
+    throw new Error('Invalid vault crypto JSON')
   }
-  throw new Error('Unsupported vault crypto format')
+  if (
+    typeof parsed !== 'object' ||
+    parsed === null ||
+    Array.isArray(parsed)
+  ) {
+    throw new Error('Unsupported vault crypto format')
+  }
+  const blob = parsed as Record<string, unknown>
+  if (blob.version !== 2) {
+    throw new Error('Unsupported vault crypto format')
+  }
+  const wrap = blob.vaultKeyWrap
+  if (
+    typeof wrap !== 'object' ||
+    wrap === null ||
+    Array.isArray(wrap)
+  ) {
+    throw new Error('Invalid vault crypto fields')
+  }
+  const keyWrap = wrap as Record<string, unknown>
+  if (
+    !isNonEmptyString(blob.accountSalt) ||
+    blob.kdf !== 'argon2id' ||
+    !isPositiveInteger(blob.memory) ||
+    !isPositiveInteger(blob.iterations) ||
+    !isPositiveInteger(blob.parallelism) ||
+    !isNonEmptyString(keyWrap.ciphertext) ||
+    !isNonEmptyString(keyWrap.iv)
+  ) {
+    throw new Error('Invalid vault crypto fields')
+  }
+  return {
+    version: 2,
+    accountSalt: blob.accountSalt,
+    kdf: 'argon2id',
+    memory: blob.memory,
+    iterations: blob.iterations,
+    parallelism: blob.parallelism,
+    vaultKeyWrap: {
+      ciphertext: keyWrap.ciphertext,
+      iv: keyWrap.iv,
+    },
+  }
 }
 
 export function serializeVaultCrypto(crypto: VaultCrypto): string {
@@ -326,11 +393,21 @@ export function parseKeyWrap(raw: string): KeyWrap {
 /** Build a KeyWrap for recipient/device using Argon2id KEK from a secret. */
 export async function wrapDekWithSecret(
   dek: VaultDek,
-  secret: string
+  secret: string,
+  options?: {
+    deriveStretchedKey?: StretchedKeyDeriver
+    additionalData?: string
+  }
 ): Promise<KeyWrap> {
   const salt = randomSaltArgon2()
-  const kek = await deriveVaultKeyArgon2(secret, salt)
-  const payload = await wrapDekWithKek(dek, kek)
+  const kek = await deriveVaultKeyArgon2(
+    secret,
+    salt,
+    options?.deriveStretchedKey
+  )
+  const payload = await wrapDekWithKek(dek, kek, {
+    additionalData: options?.additionalData,
+  })
   return {
     salt: serializeArgon2Salt(salt),
     iterations: ARGON2_ITERATIONS,
@@ -344,14 +421,23 @@ export async function wrapDekWithSecret(
 
 export async function unwrapDekWithSecret(
   wrap: KeyWrap,
-  secret: string
+  secret: string,
+  options?: {
+    deriveStretchedKey?: StretchedKeyDeriver
+    additionalData?: string
+  }
 ): Promise<VaultDek> {
   assertSupportedArgon2Params(wrap)
   const kek = await deriveVaultKeyArgon2(
     secret,
-    deserializeArgon2Salt(wrap.salt)
+    deserializeArgon2Salt(wrap.salt),
+    options?.deriveStretchedKey
   )
-  return unwrapDekWithKek({ ciphertext: wrap.ciphertext, iv: wrap.iv }, kek)
+  return unwrapDekWithKek(
+    { ciphertext: wrap.ciphertext, iv: wrap.iv },
+    kek,
+    { additionalData: options?.additionalData }
+  )
 }
 
 /**

@@ -70,6 +70,7 @@
   "engines": {
     "node": ">=20"
   },
+  "packageManager": "pnpm@10.34.5",
   "dependencies": {
     "@noble/curves": "^1.9.7",
     "@noble/hashes": "^1.8.0",

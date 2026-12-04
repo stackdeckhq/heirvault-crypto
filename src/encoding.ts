@@ -1,24 +1,27 @@
+const BASE64_CHUNK_SIZE = 0x8000
+
 export function bytesToBase64(bytes: Uint8Array): string {
   if (typeof Buffer !== 'undefined') {
     return Buffer.from(bytes).toString('base64')
   }
-  let binary = ''
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte)
+  const chunks: string[] = []
+  for (let i = 0; i < bytes.length; i += BASE64_CHUNK_SIZE) {
+    const slice = bytes.subarray(i, i + BASE64_CHUNK_SIZE)
+    chunks.push(String.fromCharCode(...slice))
   }
-  return btoa(binary)
+  return btoa(chunks.join(''))
 }
 
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/
 
 export function base64ToBytes(base64: string): Uint8Array {
+  // Enforce the exact same strict base64 validation in both Node and browser:
+  // Buffer.from silently drops invalid characters, and browser atob ignores
+  // ASCII whitespace.
+  if (base64.length % 4 !== 0 || !BASE64_PATTERN.test(base64)) {
+    throw new Error('Invalid base64 input')
+  }
   if (typeof Buffer !== 'undefined') {
-    // Buffer.from silently drops invalid characters instead of throwing;
-    // reject malformed input up front so Node and browser (atob, which
-    // throws) behave the same way for corrupted/short-pasted values.
-    if (base64.length % 4 !== 0 || !BASE64_PATTERN.test(base64)) {
-      throw new Error('Invalid base64 input')
-    }
     return new Uint8Array(Buffer.from(base64, 'base64'))
   }
   const binary = atob(base64)

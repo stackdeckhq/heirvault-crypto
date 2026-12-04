@@ -30,9 +30,15 @@ declare function passwordPolicyErrorMessage(code: PasswordPolicyErrorCode): stri
 /** True when the value satisfies create/change policy (after NFC). */
 declare function isPasswordPolicySatisfied(password: string): boolean;
 /**
+ * Advisory check for trivially guessable passwords (top breached words,
+ * product name, or a single repeated character). Does not alter the minimum
+ * length floor (`PASSWORD_MIN_LENGTH`) so callers can warn or gate at signup.
+ */
+declare function isCommonWeakPassword(password: string): boolean;
+/**
  * Prepare a password for Argon2 / OPAQUE material derivation.
  * Throws if the UTF-8 encoding exceeds the hard DoS cap.
  */
 declare function preparePasswordForKdf(password: string): string;
 
-export { PASSWORD_HARD_MAX_BYTES, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, type PasswordPolicyErrorCode, containsDisallowedPasswordChars, getPasswordPolicyError, isPasswordPolicySatisfied, normalizePassword, passwordPolicyErrorMessage, preparePasswordForKdf };
+export { PASSWORD_HARD_MAX_BYTES, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, type PasswordPolicyErrorCode, containsDisallowedPasswordChars, getPasswordPolicyError, isCommonWeakPassword, isPasswordPolicySatisfied, normalizePassword, passwordPolicyErrorMessage, preparePasswordForKdf };
