@@ -29,6 +29,7 @@ Requires a Web Crypto environment (`crypto.subtle` and `crypto.getRandomValues`)
 | Domain separation | HKDF-SHA-256 with empty salt and fixed info strings |
 | Recovery | BIP39 mnemonic wrapping the vault DEK (`@scure/bip39`) |
 | Proof-of-DEK | ECDSA P-256 (`@noble/curves`); private key AES-GCM-wrapped under the vault DEK |
+| Hybrid KEM key wrap | X-Wing (ML-KEM-768 + X25519 via `@noble/post-quantum`) + HKDF-SHA-256 + AES-256-GCM (`@heirvault/crypto/hybrid-kem`) |
 
 HKDF info strings:
 
@@ -39,9 +40,9 @@ HKDF info strings:
 
 ### Sync vs. async Argon2
 
-`deriveStretchedKeyBytes` is synchronous and blocks the calling thread for the full Argon2id pass (a few hundred ms to a couple seconds) with no yielding — in a browser this freezes in-flight UI, including CSS animations, since the main thread still owns frame submission. It exists only for tests and non-UI (Node script) contexts.
+`deriveStretchedKeyBytes` is synchronous and blocks the calling thread for the full Argon2id pass (a few hundred ms to a couple seconds) with no yielding. It exists only for tests and non-UI (Node script) contexts.
 
-Every function that touches the vault DEK from browser code (`createVaultCrypto`, `unlockVaultCrypto`, `deriveOpaquePasswordForLogin`, `rewrapDekWithPassword`, `deriveVaultKeyArgon2`) already awaits `deriveStretchedKeyBytesAsync` internally, so consumers get this for free. If you add a new call site that needs the stretched key directly, await the `*Async` variant, not the sync one — it's the same algorithm and produces byte-identical output (see `vault-golden.test.ts`), it just doesn't stall the page.
+Every function that touches the vault DEK (`createVaultCrypto`, `unlockVaultCrypto`, `deriveOpaquePasswordForLogin`, `rewrapDekWithPassword`, `deriveVaultKeyArgon2`, `wrapDekWithSecret`, `unwrapDekWithSecret`) defaults to `deriveStretchedKeyBytesAsync`, which produces byte-identical output (see `vault-golden.test.ts`). Note that `@noble/hashes`' `argon2idAsync` yields only on microtasks, so browsers still drain the microtask queue before painting a frame. For responsive browser UI during derivation, run Argon2id inside a Web Worker and pass it via the `deriveStretchedKey` option.
 
 ## Live vault format (`VaultCrypto`)
 

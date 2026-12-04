@@ -29,6 +29,44 @@ function passwordPolicyErrorMessage(code) {
 function isPasswordPolicySatisfied(password) {
   return getPasswordPolicyError(password) === null;
 }
+var COMMON_WEAK_PASSWORDS = /* @__PURE__ */ new Set([
+  "password",
+  "password1",
+  "password123",
+  "passw0rd",
+  "12345678",
+  "123456789",
+  "1234567890",
+  "qwerty123",
+  "qwertyuiop",
+  "letmein1",
+  "welcome1",
+  "admin123",
+  "iloveyou",
+  "trustno1",
+  "sunshine",
+  "princess",
+  "football",
+  "baseball",
+  "monkey123",
+  "dragon123",
+  "heirvault",
+  "heirvault1",
+  "heirvault123",
+  "changeme",
+  "default1",
+  "abcdefgh",
+  "abcd1234",
+  "00000000",
+  "11111111"
+]);
+function isCommonWeakPassword(password) {
+  const normalized = normalizePassword(password).trim().toLowerCase();
+  if (normalized.length === 0) return true;
+  if (COMMON_WEAK_PASSWORDS.has(normalized)) return true;
+  if (/^(.)\1+$/u.test(normalized)) return true;
+  return false;
+}
 function preparePasswordForKdf(password) {
   const normalized = normalizePassword(password);
   const byteLength = new TextEncoder().encode(normalized).byteLength;
@@ -43,6 +81,7 @@ export {
   PASSWORD_MIN_LENGTH,
   containsDisallowedPasswordChars,
   getPasswordPolicyError,
+  isCommonWeakPassword,
   isPasswordPolicySatisfied,
   normalizePassword,
   passwordPolicyErrorMessage,

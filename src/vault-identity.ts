@@ -100,15 +100,19 @@ export async function generateVaultIdentity(
   options: { aad: string }
 ): Promise<VaultIdentityMaterial> {
   const privateKey = p256.utils.randomPrivateKey()
-  const publicKey = p256.getPublicKey(privateKey, true)
-  const encryptedVaultIdentityKey = await encryptUtf8(
-    bytesToBase64(privateKey),
-    dek,
-    { additionalData: options.aad }
-  )
-  return {
-    dekPublicKey: bytesToBase64(publicKey),
-    encryptedVaultIdentityKey,
+  try {
+    const publicKey = p256.getPublicKey(privateKey, true)
+    const encryptedVaultIdentityKey = await encryptUtf8(
+      bytesToBase64(privateKey),
+      dek,
+      { additionalData: options.aad }
+    )
+    return {
+      dekPublicKey: bytesToBase64(publicKey),
+      encryptedVaultIdentityKey,
+    }
+  } finally {
+    privateKey.fill(0)
   }
 }
 
@@ -139,9 +143,13 @@ export async function signDekChallenge(
     encryptedVaultIdentityKey,
     options.aad
   )
-  const digest = hashMessage(message)
-  const signature = p256.sign(digest, privateKey)
-  return bytesToBase64(signature.toCompactRawBytes())
+  try {
+    const digest = hashMessage(message)
+    const signature = p256.sign(digest, privateKey)
+    return bytesToBase64(signature.toCompactRawBytes())
+  } finally {
+    privateKey.fill(0)
+  }
 }
 
 /**

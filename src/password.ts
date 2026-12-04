@@ -69,6 +69,51 @@ export function isPasswordPolicySatisfied(password: string): boolean {
   return getPasswordPolicyError(password) === null
 }
 
+const COMMON_WEAK_PASSWORDS = new Set([
+  'password',
+  'password1',
+  'password123',
+  'passw0rd',
+  '12345678',
+  '123456789',
+  '1234567890',
+  'qwerty123',
+  'qwertyuiop',
+  'letmein1',
+  'welcome1',
+  'admin123',
+  'iloveyou',
+  'trustno1',
+  'sunshine',
+  'princess',
+  'football',
+  'baseball',
+  'monkey123',
+  'dragon123',
+  'heirvault',
+  'heirvault1',
+  'heirvault123',
+  'changeme',
+  'default1',
+  'abcdefgh',
+  'abcd1234',
+  '00000000',
+  '11111111',
+])
+
+/**
+ * Advisory check for trivially guessable passwords (top breached words,
+ * product name, or a single repeated character). Does not alter the minimum
+ * length floor (`PASSWORD_MIN_LENGTH`) so callers can warn or gate at signup.
+ */
+export function isCommonWeakPassword(password: string): boolean {
+  const normalized = normalizePassword(password).trim().toLowerCase()
+  if (normalized.length === 0) return true
+  if (COMMON_WEAK_PASSWORDS.has(normalized)) return true
+  if (/^(.)\1+$/u.test(normalized)) return true
+  return false
+}
+
 /**
  * Prepare a password for Argon2 / OPAQUE material derivation.
  * Throws if the UTF-8 encoding exceeds the hard DoS cap.

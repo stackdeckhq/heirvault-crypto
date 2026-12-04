@@ -11,6 +11,7 @@ export default defineConfig({
     'src/vault.ts',
     'src/recovery.ts',
     'src/vault-identity.ts',
+    'src/hybrid-kem.ts',
   ],
   format: ['esm'],
   dts: true,

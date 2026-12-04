@@ -5,6 +5,7 @@ import {
   PASSWORD_MAX_LENGTH,
   PASSWORD_MIN_LENGTH,
   getPasswordPolicyError,
+  isCommonWeakPassword,
   isPasswordPolicySatisfied,
   normalizePassword,
   preparePasswordForKdf,
@@ -59,5 +60,13 @@ describe('password policy', () => {
     expect(() => preparePasswordForKdf(oversized)).toThrow(
       /Password is too long/
     )
+  })
+
+  it('flags common and trivial passwords via isCommonWeakPassword', () => {
+    expect(isCommonWeakPassword('password')).toBe(true)
+    expect(isCommonWeakPassword('12345678')).toBe(true)
+    expect(isCommonWeakPassword('aaaaaaaa')).toBe(true)
+    expect(isCommonWeakPassword('HeirVault')).toBe(true)
+    expect(isCommonWeakPassword('correct horse battery staple')).toBe(false)
   })
 })

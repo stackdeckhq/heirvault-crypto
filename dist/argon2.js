@@ -2,22 +2,24 @@
 import { argon2id, argon2idAsync } from "@noble/hashes/argon2";
 
 // src/encoding.ts
+var BASE64_CHUNK_SIZE = 32768;
 function bytesToBase64(bytes) {
   if (typeof Buffer !== "undefined") {
     return Buffer.from(bytes).toString("base64");
   }
-  let binary = "";
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
+  const chunks = [];
+  for (let i = 0; i < bytes.length; i += BASE64_CHUNK_SIZE) {
+    const slice = bytes.subarray(i, i + BASE64_CHUNK_SIZE);
+    chunks.push(String.fromCharCode(...slice));
   }
-  return btoa(binary);
+  return btoa(chunks.join(""));
 }
 var BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
 function base64ToBytes(base64) {
+  if (base64.length % 4 !== 0 || !BASE64_PATTERN.test(base64)) {
+    throw new Error("Invalid base64 input");
+  }
   if (typeof Buffer !== "undefined") {
-    if (base64.length % 4 !== 0 || !BASE64_PATTERN.test(base64)) {
-      throw new Error("Invalid base64 input");
-    }
     return new Uint8Array(Buffer.from(base64, "base64"));
   }
   const binary = atob(base64);
@@ -58,37 +60,49 @@ function deriveStretchedKeyBytes(password, salt) {
   const passwordBytes = new TextEncoder().encode(
     preparePasswordForKdf(password)
   );
-  return new Uint8Array(
-    argon2id(passwordBytes, salt, {
-      t: ARGON2_ITERATIONS,
-      m: ARGON2_MEMORY_KIB,
-      p: ARGON2_PARALLELISM,
-      dkLen: ARGON2_KEY_LENGTH
-    })
-  );
+  try {
+    return new Uint8Array(
+      argon2id(passwordBytes, salt, {
+        t: ARGON2_ITERATIONS,
+        m: ARGON2_MEMORY_KIB,
+        p: ARGON2_PARALLELISM,
+        dkLen: ARGON2_KEY_LENGTH
+      })
+    );
+  } finally {
+    passwordBytes.fill(0);
+  }
 }
 async function deriveStretchedKeyBytesAsync(password, salt) {
   const passwordBytes = new TextEncoder().encode(
     preparePasswordForKdf(password)
   );
-  return new Uint8Array(
-    await argon2idAsync(passwordBytes, salt, {
-      t: ARGON2_ITERATIONS,
-      m: ARGON2_MEMORY_KIB,
-      p: ARGON2_PARALLELISM,
-      dkLen: ARGON2_KEY_LENGTH
-    })
-  );
+  try {
+    return new Uint8Array(
+      await argon2idAsync(passwordBytes, salt, {
+        t: ARGON2_ITERATIONS,
+        m: ARGON2_MEMORY_KIB,
+        p: ARGON2_PARALLELISM,
+        dkLen: ARGON2_KEY_LENGTH
+      })
+    );
+  } finally {
+    passwordBytes.fill(0);
+  }
 }
 async function deriveVaultKeyArgon2(password, salt, deriveStretchedKey = deriveStretchedKeyBytesAsync) {
   const keyBytes = await deriveStretchedKey(password, salt);
-  return crypto.subtle.importKey(
-    "raw",
-    toArrayBuffer(keyBytes),
-    { name: "AES-GCM", length: 256 },
-    false,
-    ["encrypt", "decrypt"]
-  );
+  try {
+    return await crypto.subtle.importKey(
+      "raw",
+      toArrayBuffer(keyBytes),
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+  } finally {
+    keyBytes.fill(0);
+  }
 }
 function randomSaltArgon2() {
   const salt = new Uint8Array(ARGON2_SALT_LENGTH);

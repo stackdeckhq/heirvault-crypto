@@ -33,14 +33,18 @@ export function deriveStretchedKeyBytes(
   const passwordBytes = new TextEncoder().encode(
     preparePasswordForKdf(password)
   )
-  return new Uint8Array(
-    argon2id(passwordBytes, salt, {
-      t: ARGON2_ITERATIONS,
-      m: ARGON2_MEMORY_KIB,
-      p: ARGON2_PARALLELISM,
-      dkLen: ARGON2_KEY_LENGTH,
-    })
-  )
+  try {
+    return new Uint8Array(
+      argon2id(passwordBytes, salt, {
+        t: ARGON2_ITERATIONS,
+        m: ARGON2_MEMORY_KIB,
+        p: ARGON2_PARALLELISM,
+        dkLen: ARGON2_KEY_LENGTH,
+      })
+    )
+  } finally {
+    passwordBytes.fill(0)
+  }
 }
 
 /**
@@ -67,14 +71,18 @@ export async function deriveStretchedKeyBytesAsync(
   const passwordBytes = new TextEncoder().encode(
     preparePasswordForKdf(password)
   )
-  return new Uint8Array(
-    await argon2idAsync(passwordBytes, salt, {
-      t: ARGON2_ITERATIONS,
-      m: ARGON2_MEMORY_KIB,
-      p: ARGON2_PARALLELISM,
-      dkLen: ARGON2_KEY_LENGTH,
-    })
-  )
+  try {
+    return new Uint8Array(
+      await argon2idAsync(passwordBytes, salt, {
+        t: ARGON2_ITERATIONS,
+        m: ARGON2_MEMORY_KIB,
+        p: ARGON2_PARALLELISM,
+        dkLen: ARGON2_KEY_LENGTH,
+      })
+    )
+  } finally {
+    passwordBytes.fill(0)
+  }
 }
 
 /**
@@ -94,13 +102,17 @@ export async function deriveVaultKeyArgon2(
   deriveStretchedKey: StretchedKeyDeriver = deriveStretchedKeyBytesAsync
 ): Promise<CryptoKey> {
   const keyBytes = await deriveStretchedKey(password, salt)
-  return crypto.subtle.importKey(
-    'raw',
-    toArrayBuffer(keyBytes),
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt', 'decrypt']
-  )
+  try {
+    return await crypto.subtle.importKey(
+      'raw',
+      toArrayBuffer(keyBytes),
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    )
+  } finally {
+    keyBytes.fill(0)
+  }
 }
 
 export function randomSaltArgon2(): Uint8Array {

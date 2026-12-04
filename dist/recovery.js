@@ -3,22 +3,24 @@ import { generateMnemonic, validateMnemonic } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
 
 // src/encoding.ts
+var BASE64_CHUNK_SIZE = 32768;
 function bytesToBase64(bytes) {
   if (typeof Buffer !== "undefined") {
     return Buffer.from(bytes).toString("base64");
   }
-  let binary = "";
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
+  const chunks = [];
+  for (let i = 0; i < bytes.length; i += BASE64_CHUNK_SIZE) {
+    const slice = bytes.subarray(i, i + BASE64_CHUNK_SIZE);
+    chunks.push(String.fromCharCode(...slice));
   }
-  return btoa(binary);
+  return btoa(chunks.join(""));
 }
 var BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
 function base64ToBytes(base64) {
+  if (base64.length % 4 !== 0 || !BASE64_PATTERN.test(base64)) {
+    throw new Error("Invalid base64 input");
+  }
   if (typeof Buffer !== "undefined") {
-    if (base64.length % 4 !== 0 || !BASE64_PATTERN.test(base64)) {
-      throw new Error("Invalid base64 input");
-    }
     return new Uint8Array(Buffer.from(base64, "base64"));
   }
   const binary = atob(base64);
@@ -117,24 +119,32 @@ async function deriveStretchedKeyBytesAsync(password, salt) {
   const passwordBytes = new TextEncoder().encode(
     preparePasswordForKdf(password)
   );
-  return new Uint8Array(
-    await argon2idAsync(passwordBytes, salt, {
-      t: ARGON2_ITERATIONS,
-      m: ARGON2_MEMORY_KIB,
-      p: ARGON2_PARALLELISM,
-      dkLen: ARGON2_KEY_LENGTH
-    })
-  );
+  try {
+    return new Uint8Array(
+      await argon2idAsync(passwordBytes, salt, {
+        t: ARGON2_ITERATIONS,
+        m: ARGON2_MEMORY_KIB,
+        p: ARGON2_PARALLELISM,
+        dkLen: ARGON2_KEY_LENGTH
+      })
+    );
+  } finally {
+    passwordBytes.fill(0);
+  }
 }
 async function deriveVaultKeyArgon2(password, salt, deriveStretchedKey = deriveStretchedKeyBytesAsync) {
   const keyBytes = await deriveStretchedKey(password, salt);
-  return crypto.subtle.importKey(
-    "raw",
-    toArrayBuffer2(keyBytes),
-    { name: "AES-GCM", length: 256 },
-    false,
-    ["encrypt", "decrypt"]
-  );
+  try {
+    return await crypto.subtle.importKey(
+      "raw",
+      toArrayBuffer2(keyBytes),
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+  } finally {
+    keyBytes.fill(0);
+  }
 }
 function randomSaltArgon2() {
   const salt = new Uint8Array(ARGON2_SALT_LENGTH);
@@ -246,14 +256,21 @@ function deserializeRecoverySalt(encoded) {
 async function deriveRecoveryOpaquePassword(phrase, recoverySaltB64) {
   assertGeneratedRecoveryPhrase(phrase);
   const ikm = new TextEncoder().encode(normalizeRecoveryPhrase(phrase));
-  const authBytes = await hkdfExtractExpand(
-    ikm,
-    deserializeRecoverySalt(recoverySaltB64),
-    HKDF_INFO_RECOVERY_AUTH
-  );
-  return bytesToBase64(authBytes);
+  let authBytes = null;
+  try {
+    authBytes = await hkdfExtractExpand(
+      ikm,
+      deserializeRecoverySalt(recoverySaltB64),
+      HKDF_INFO_RECOVERY_AUTH
+    );
+    return bytesToBase64(authBytes);
+  } finally {
+    ikm.fill(0);
+    authBytes?.fill(0);
+  }
 }
-async function wrapDekWithRecoveryPhrase(dek, phrase, deriveStretchedKey) {
+async function wrapDekWithRecoveryPhrase(dek, phrase, deriveStretchedKey, options) {
+  assertGeneratedRecoveryPhrase(phrase);
   const salt = randomSaltArgon2();
   const kek = await deriveVaultKeyArgon2(
     normalizeRecoveryPhrase(phrase),
@@ -261,32 +278,48 @@ async function wrapDekWithRecoveryPhrase(dek, phrase, deriveStretchedKey) {
     deriveStretchedKey
   );
   const raw = await exportDekRaw(dek);
-  const payload = await encryptUtf8(bytesToBase64(raw), kek);
-  return {
-    salt: serializeArgon2Salt(salt),
-    iterations: ARGON2_ITERATIONS,
-    kdf: "argon2id",
-    memory: ARGON2_MEMORY_KIB,
-    parallelism: ARGON2_PARALLELISM,
-    ciphertext: payload.ciphertext,
-    iv: payload.iv
-  };
+  try {
+    const payload = await encryptUtf8(bytesToBase64(raw), kek, options);
+    return {
+      salt: serializeArgon2Salt(salt),
+      iterations: ARGON2_ITERATIONS,
+      kdf: "argon2id",
+      memory: ARGON2_MEMORY_KIB,
+      parallelism: ARGON2_PARALLELISM,
+      ciphertext: payload.ciphertext,
+      iv: payload.iv
+    };
+  } finally {
+    raw.fill(0);
+  }
 }
-async function unlockWithPhrase(phrase, wrap, salt, deriveStretchedKey) {
+async function unlockWithPhrase(phrase, wrap, salt, deriveStretchedKey, options) {
   const kek = await deriveVaultKeyArgon2(phrase, salt, deriveStretchedKey);
   const rawB64 = await decryptUtf8(
     { ciphertext: wrap.ciphertext, iv: wrap.iv },
-    kek
+    kek,
+    options
   );
-  return importDekFromRaw(base64ToBytes(rawB64));
+  const raw = base64ToBytes(rawB64);
+  try {
+    return await importDekFromRaw(raw);
+  } finally {
+    raw.fill(0);
+  }
 }
-async function unlockDekWithRecoveryDetailed(phrase, wrap, deriveStretchedKey) {
+async function unlockDekWithRecoveryDetailed(phrase, wrap, deriveStretchedKey, options) {
   assertSupportedArgon2Params(wrap);
   const salt = deserializeArgon2Salt(wrap.salt);
   const normalized = normalizeRecoveryPhrase(phrase);
   try {
     return {
-      dek: await unlockWithPhrase(normalized, wrap, salt, deriveStretchedKey),
+      dek: await unlockWithPhrase(
+        normalized,
+        wrap,
+        salt,
+        deriveStretchedKey,
+        options
+      ),
       usedLegacyRawPhrase: false
     };
   } catch (normalizedError) {
@@ -295,7 +328,13 @@ async function unlockDekWithRecoveryDetailed(phrase, wrap, deriveStretchedKey) {
     }
     try {
       return {
-        dek: await unlockWithPhrase(phrase, wrap, salt, deriveStretchedKey),
+        dek: await unlockWithPhrase(
+          phrase,
+          wrap,
+          salt,
+          deriveStretchedKey,
+          options
+        ),
         usedLegacyRawPhrase: true
       };
     } catch {
@@ -303,11 +342,12 @@ async function unlockDekWithRecoveryDetailed(phrase, wrap, deriveStretchedKey) {
     }
   }
 }
-async function unlockDekWithRecovery(phrase, wrap, deriveStretchedKey) {
+async function unlockDekWithRecovery(phrase, wrap, deriveStretchedKey, options) {
   const { dek } = await unlockDekWithRecoveryDetailed(
     phrase,
     wrap,
-    deriveStretchedKey
+    deriveStretchedKey,
+    options
   );
   return dek;
 }

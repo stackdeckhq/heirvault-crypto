@@ -1,20 +1,22 @@
 // src/encoding.ts
+var BASE64_CHUNK_SIZE = 32768;
 function bytesToBase64(bytes) {
   if (typeof Buffer !== "undefined") {
     return Buffer.from(bytes).toString("base64");
   }
-  let binary = "";
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
+  const chunks = [];
+  for (let i = 0; i < bytes.length; i += BASE64_CHUNK_SIZE) {
+    const slice = bytes.subarray(i, i + BASE64_CHUNK_SIZE);
+    chunks.push(String.fromCharCode(...slice));
   }
-  return btoa(binary);
+  return btoa(chunks.join(""));
 }
 var BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
 function base64ToBytes(base64) {
+  if (base64.length % 4 !== 0 || !BASE64_PATTERN.test(base64)) {
+    throw new Error("Invalid base64 input");
+  }
   if (typeof Buffer !== "undefined") {
-    if (base64.length % 4 !== 0 || !BASE64_PATTERN.test(base64)) {
-      throw new Error("Invalid base64 input");
-    }
     return new Uint8Array(Buffer.from(base64, "base64"));
   }
   const binary = atob(base64);
@@ -164,6 +166,44 @@ function passwordPolicyErrorMessage(code) {
 function isPasswordPolicySatisfied(password) {
   return getPasswordPolicyError(password) === null;
 }
+var COMMON_WEAK_PASSWORDS = /* @__PURE__ */ new Set([
+  "password",
+  "password1",
+  "password123",
+  "passw0rd",
+  "12345678",
+  "123456789",
+  "1234567890",
+  "qwerty123",
+  "qwertyuiop",
+  "letmein1",
+  "welcome1",
+  "admin123",
+  "iloveyou",
+  "trustno1",
+  "sunshine",
+  "princess",
+  "football",
+  "baseball",
+  "monkey123",
+  "dragon123",
+  "heirvault",
+  "heirvault1",
+  "heirvault123",
+  "changeme",
+  "default1",
+  "abcdefgh",
+  "abcd1234",
+  "00000000",
+  "11111111"
+]);
+function isCommonWeakPassword(password) {
+  const normalized = normalizePassword(password).trim().toLowerCase();
+  if (normalized.length === 0) return true;
+  if (COMMON_WEAK_PASSWORDS.has(normalized)) return true;
+  if (/^(.)\1+$/u.test(normalized)) return true;
+  return false;
+}
 function preparePasswordForKdf(password) {
   const normalized = normalizePassword(password);
   const byteLength = new TextEncoder().encode(normalized).byteLength;
@@ -189,37 +229,49 @@ function deriveStretchedKeyBytes(password, salt) {
   const passwordBytes = new TextEncoder().encode(
     preparePasswordForKdf(password)
   );
-  return new Uint8Array(
-    argon2id(passwordBytes, salt, {
-      t: ARGON2_ITERATIONS,
-      m: ARGON2_MEMORY_KIB,
-      p: ARGON2_PARALLELISM,
-      dkLen: ARGON2_KEY_LENGTH
-    })
-  );
+  try {
+    return new Uint8Array(
+      argon2id(passwordBytes, salt, {
+        t: ARGON2_ITERATIONS,
+        m: ARGON2_MEMORY_KIB,
+        p: ARGON2_PARALLELISM,
+        dkLen: ARGON2_KEY_LENGTH
+      })
+    );
+  } finally {
+    passwordBytes.fill(0);
+  }
 }
 async function deriveStretchedKeyBytesAsync(password, salt) {
   const passwordBytes = new TextEncoder().encode(
     preparePasswordForKdf(password)
   );
-  return new Uint8Array(
-    await argon2idAsync(passwordBytes, salt, {
-      t: ARGON2_ITERATIONS,
-      m: ARGON2_MEMORY_KIB,
-      p: ARGON2_PARALLELISM,
-      dkLen: ARGON2_KEY_LENGTH
-    })
-  );
+  try {
+    return new Uint8Array(
+      await argon2idAsync(passwordBytes, salt, {
+        t: ARGON2_ITERATIONS,
+        m: ARGON2_MEMORY_KIB,
+        p: ARGON2_PARALLELISM,
+        dkLen: ARGON2_KEY_LENGTH
+      })
+    );
+  } finally {
+    passwordBytes.fill(0);
+  }
 }
 async function deriveVaultKeyArgon2(password, salt, deriveStretchedKey = deriveStretchedKeyBytesAsync) {
   const keyBytes = await deriveStretchedKey(password, salt);
-  return crypto.subtle.importKey(
-    "raw",
-    toArrayBuffer2(keyBytes),
-    { name: "AES-GCM", length: 256 },
-    false,
-    ["encrypt", "decrypt"]
-  );
+  try {
+    return await crypto.subtle.importKey(
+      "raw",
+      toArrayBuffer2(keyBytes),
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+  } finally {
+    keyBytes.fill(0);
+  }
 }
 function randomSaltArgon2() {
   const salt = new Uint8Array(ARGON2_SALT_LENGTH);
@@ -337,11 +389,20 @@ async function importDekFromRaw(raw, extractable = true) {
 }
 async function wrapDekWithKek(dek, kek, options) {
   const raw = await exportDekRaw(dek);
-  return encryptUtf8(bytesToBase64(raw), kek, options);
+  try {
+    return await encryptUtf8(bytesToBase64(raw), kek, options);
+  } finally {
+    raw.fill(0);
+  }
 }
 async function unwrapDekWithKek(wrap, kek, options) {
   const rawB64 = await decryptUtf8(wrap, kek, options);
-  return importDekFromRaw(base64ToBytes(rawB64));
+  const raw = base64ToBytes(rawB64);
+  try {
+    return await importDekFromRaw(raw);
+  } finally {
+    raw.fill(0);
+  }
 }
 async function createVaultCrypto(password, options) {
   const deriveStretchedKey = options?.deriveStretchedKey ?? deriveStretchedKeyBytesAsync;
@@ -350,7 +411,9 @@ async function createVaultCrypto(password, options) {
   const vaultKek = await deriveVaultKek(stretchedKey);
   const opaquePassword = await deriveOpaquePassword(stretchedKey);
   const dek = await generateVaultDek();
-  const wrap = await wrapDekWithKek(dek, vaultKek);
+  const wrap = await wrapDekWithKek(dek, vaultKek, {
+    additionalData: options?.additionalData
+  });
   const vaultCrypto = {
     version: 2,
     accountSalt: serializeArgon2Salt(accountSalt),
@@ -391,16 +454,26 @@ async function unlockVaultCrypto(password, cryptoBlob, options) {
   assertSupportedArgon2Params(cryptoBlob);
   const accountSalt = deserializeArgon2Salt(cryptoBlob.accountSalt);
   const stretchedKey = await deriveStretchedKey(password, accountSalt);
-  const vaultKek = await deriveVaultKek(stretchedKey);
-  const opaquePassword = await deriveOpaquePassword(stretchedKey);
-  const dek = await unwrapDekWithKek(cryptoBlob.vaultKeyWrap, vaultKek);
-  return { dek, opaquePassword, vaultKek };
+  try {
+    const vaultKek = await deriveVaultKek(stretchedKey);
+    const opaquePassword = await deriveOpaquePassword(stretchedKey);
+    const dek = await unwrapDekWithKek(cryptoBlob.vaultKeyWrap, vaultKek, {
+      additionalData: options?.additionalData
+    });
+    return { dek, opaquePassword, vaultKek };
+  } finally {
+    stretchedKey.fill(0);
+  }
 }
 async function deriveOpaquePasswordForLogin(password, accountSaltB64, options) {
   const deriveStretchedKey = options?.deriveStretchedKey ?? deriveStretchedKeyBytesAsync;
   const accountSalt = deserializeArgon2Salt(accountSaltB64);
   const stretchedKey = await deriveStretchedKey(password, accountSalt);
-  return deriveOpaquePassword(stretchedKey);
+  try {
+    return await deriveOpaquePassword(stretchedKey);
+  } finally {
+    stretchedKey.fill(0);
+  }
 }
 async function rewrapDekWithPassword(dek, newPassword, options) {
   const deriveStretchedKey = options?.deriveStretchedKey ?? deriveStretchedKeyBytesAsync;
@@ -408,7 +481,9 @@ async function rewrapDekWithPassword(dek, newPassword, options) {
   const stretchedKey = await deriveStretchedKey(newPassword, accountSalt);
   const vaultKek = await deriveVaultKek(stretchedKey);
   const opaquePassword = await deriveOpaquePassword(stretchedKey);
-  const wrap = await wrapDekWithKek(dek, vaultKek);
+  const wrap = await wrapDekWithKek(dek, vaultKek, {
+    additionalData: options?.additionalData
+  });
   const vaultCrypto = {
     version: 2,
     accountSalt: serializeArgon2Salt(accountSalt),
@@ -431,11 +506,39 @@ async function rewrapDekWithPassword(dek, newPassword, options) {
   };
 }
 function parseVaultCrypto(encryptedVaultKey) {
-  const parsed = JSON.parse(encryptedVaultKey);
-  if (typeof parsed === "object" && parsed !== null && "version" in parsed && parsed.version === 2 && "vaultKeyWrap" in parsed && "accountSalt" in parsed) {
-    return parsed;
+  let parsed;
+  try {
+    parsed = JSON.parse(encryptedVaultKey);
+  } catch {
+    throw new Error("Invalid vault crypto JSON");
   }
-  throw new Error("Unsupported vault crypto format");
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("Unsupported vault crypto format");
+  }
+  const blob = parsed;
+  if (blob.version !== 2) {
+    throw new Error("Unsupported vault crypto format");
+  }
+  const wrap = blob.vaultKeyWrap;
+  if (typeof wrap !== "object" || wrap === null || Array.isArray(wrap)) {
+    throw new Error("Invalid vault crypto fields");
+  }
+  const keyWrap = wrap;
+  if (!isNonEmptyString(blob.accountSalt) || blob.kdf !== "argon2id" || !isPositiveInteger(blob.memory) || !isPositiveInteger(blob.iterations) || !isPositiveInteger(blob.parallelism) || !isNonEmptyString(keyWrap.ciphertext) || !isNonEmptyString(keyWrap.iv)) {
+    throw new Error("Invalid vault crypto fields");
+  }
+  return {
+    version: 2,
+    accountSalt: blob.accountSalt,
+    kdf: "argon2id",
+    memory: blob.memory,
+    iterations: blob.iterations,
+    parallelism: blob.parallelism,
+    vaultKeyWrap: {
+      ciphertext: keyWrap.ciphertext,
+      iv: keyWrap.iv
+    }
+  };
 }
 function serializeVaultCrypto(crypto2) {
   return JSON.stringify(crypto2);
@@ -479,10 +582,16 @@ function parseKeyWrap(raw) {
     iv: wrap.iv
   };
 }
-async function wrapDekWithSecret(dek, secret) {
+async function wrapDekWithSecret(dek, secret, options) {
   const salt = randomSaltArgon2();
-  const kek = await deriveVaultKeyArgon2(secret, salt);
-  const payload = await wrapDekWithKek(dek, kek);
+  const kek = await deriveVaultKeyArgon2(
+    secret,
+    salt,
+    options?.deriveStretchedKey
+  );
+  const payload = await wrapDekWithKek(dek, kek, {
+    additionalData: options?.additionalData
+  });
   return {
     salt: serializeArgon2Salt(salt),
     iterations: ARGON2_ITERATIONS,
@@ -493,13 +602,18 @@ async function wrapDekWithSecret(dek, secret) {
     iv: payload.iv
   };
 }
-async function unwrapDekWithSecret(wrap, secret) {
+async function unwrapDekWithSecret(wrap, secret, options) {
   assertSupportedArgon2Params(wrap);
   const kek = await deriveVaultKeyArgon2(
     secret,
-    deserializeArgon2Salt(wrap.salt)
+    deserializeArgon2Salt(wrap.salt),
+    options?.deriveStretchedKey
   );
-  return unwrapDekWithKek({ ciphertext: wrap.ciphertext, iv: wrap.iv }, kek);
+  return unwrapDekWithKek(
+    { ciphertext: wrap.ciphertext, iv: wrap.iv },
+    kek,
+    { additionalData: options?.additionalData }
+  );
 }
 async function encryptVaultSecret(plaintext, vaultKey, options) {
   return encryptUtf8(plaintext, vaultKey, options);
@@ -540,14 +654,21 @@ function deserializeRecoverySalt(encoded) {
 async function deriveRecoveryOpaquePassword(phrase, recoverySaltB64) {
   assertGeneratedRecoveryPhrase(phrase);
   const ikm = new TextEncoder().encode(normalizeRecoveryPhrase(phrase));
-  const authBytes = await hkdfExtractExpand(
-    ikm,
-    deserializeRecoverySalt(recoverySaltB64),
-    HKDF_INFO_RECOVERY_AUTH
-  );
-  return bytesToBase64(authBytes);
+  let authBytes = null;
+  try {
+    authBytes = await hkdfExtractExpand(
+      ikm,
+      deserializeRecoverySalt(recoverySaltB64),
+      HKDF_INFO_RECOVERY_AUTH
+    );
+    return bytesToBase64(authBytes);
+  } finally {
+    ikm.fill(0);
+    authBytes?.fill(0);
+  }
 }
-async function wrapDekWithRecoveryPhrase(dek, phrase, deriveStretchedKey) {
+async function wrapDekWithRecoveryPhrase(dek, phrase, deriveStretchedKey, options) {
+  assertGeneratedRecoveryPhrase(phrase);
   const salt = randomSaltArgon2();
   const kek = await deriveVaultKeyArgon2(
     normalizeRecoveryPhrase(phrase),
@@ -555,32 +676,48 @@ async function wrapDekWithRecoveryPhrase(dek, phrase, deriveStretchedKey) {
     deriveStretchedKey
   );
   const raw = await exportDekRaw(dek);
-  const payload = await encryptUtf8(bytesToBase64(raw), kek);
-  return {
-    salt: serializeArgon2Salt(salt),
-    iterations: ARGON2_ITERATIONS,
-    kdf: "argon2id",
-    memory: ARGON2_MEMORY_KIB,
-    parallelism: ARGON2_PARALLELISM,
-    ciphertext: payload.ciphertext,
-    iv: payload.iv
-  };
+  try {
+    const payload = await encryptUtf8(bytesToBase64(raw), kek, options);
+    return {
+      salt: serializeArgon2Salt(salt),
+      iterations: ARGON2_ITERATIONS,
+      kdf: "argon2id",
+      memory: ARGON2_MEMORY_KIB,
+      parallelism: ARGON2_PARALLELISM,
+      ciphertext: payload.ciphertext,
+      iv: payload.iv
+    };
+  } finally {
+    raw.fill(0);
+  }
 }
-async function unlockWithPhrase(phrase, wrap, salt, deriveStretchedKey) {
+async function unlockWithPhrase(phrase, wrap, salt, deriveStretchedKey, options) {
   const kek = await deriveVaultKeyArgon2(phrase, salt, deriveStretchedKey);
   const rawB64 = await decryptUtf8(
     { ciphertext: wrap.ciphertext, iv: wrap.iv },
-    kek
+    kek,
+    options
   );
-  return importDekFromRaw(base64ToBytes(rawB64));
+  const raw = base64ToBytes(rawB64);
+  try {
+    return await importDekFromRaw(raw);
+  } finally {
+    raw.fill(0);
+  }
 }
-async function unlockDekWithRecoveryDetailed(phrase, wrap, deriveStretchedKey) {
+async function unlockDekWithRecoveryDetailed(phrase, wrap, deriveStretchedKey, options) {
   assertSupportedArgon2Params(wrap);
   const salt = deserializeArgon2Salt(wrap.salt);
   const normalized = normalizeRecoveryPhrase(phrase);
   try {
     return {
-      dek: await unlockWithPhrase(normalized, wrap, salt, deriveStretchedKey),
+      dek: await unlockWithPhrase(
+        normalized,
+        wrap,
+        salt,
+        deriveStretchedKey,
+        options
+      ),
       usedLegacyRawPhrase: false
     };
   } catch (normalizedError) {
@@ -589,7 +726,13 @@ async function unlockDekWithRecoveryDetailed(phrase, wrap, deriveStretchedKey) {
     }
     try {
       return {
-        dek: await unlockWithPhrase(phrase, wrap, salt, deriveStretchedKey),
+        dek: await unlockWithPhrase(
+          phrase,
+          wrap,
+          salt,
+          deriveStretchedKey,
+          options
+        ),
         usedLegacyRawPhrase: true
       };
     } catch {
@@ -597,11 +740,12 @@ async function unlockDekWithRecoveryDetailed(phrase, wrap, deriveStretchedKey) {
     }
   }
 }
-async function unlockDekWithRecovery(phrase, wrap, deriveStretchedKey) {
+async function unlockDekWithRecovery(phrase, wrap, deriveStretchedKey, options) {
   const { dek } = await unlockDekWithRecoveryDetailed(
     phrase,
     wrap,
-    deriveStretchedKey
+    deriveStretchedKey,
+    options
   );
   return dek;
 }
@@ -632,16 +776,20 @@ function hashMessage(message) {
 }
 async function generateVaultIdentity(dek, options) {
   const privateKey = p256.utils.randomPrivateKey();
-  const publicKey = p256.getPublicKey(privateKey, true);
-  const encryptedVaultIdentityKey = await encryptUtf8(
-    bytesToBase64(privateKey),
-    dek,
-    { additionalData: options.aad }
-  );
-  return {
-    dekPublicKey: bytesToBase64(publicKey),
-    encryptedVaultIdentityKey
-  };
+  try {
+    const publicKey = p256.getPublicKey(privateKey, true);
+    const encryptedVaultIdentityKey = await encryptUtf8(
+      bytesToBase64(privateKey),
+      dek,
+      { additionalData: options.aad }
+    );
+    return {
+      dekPublicKey: bytesToBase64(publicKey),
+      encryptedVaultIdentityKey
+    };
+  } finally {
+    privateKey.fill(0);
+  }
 }
 async function unwrapIdentityPrivateKey(dek, encryptedVaultIdentityKey, aad) {
   const privB64 = await decryptUtf8(encryptedVaultIdentityKey, dek, {
@@ -659,9 +807,13 @@ async function signDekChallenge(dek, encryptedVaultIdentityKey, message, options
     encryptedVaultIdentityKey,
     options.aad
   );
-  const digest = hashMessage(message);
-  const signature = p256.sign(digest, privateKey);
-  return bytesToBase64(signature.toCompactRawBytes());
+  try {
+    const digest = hashMessage(message);
+    const signature = p256.sign(digest, privateKey);
+    return bytesToBase64(signature.toCompactRawBytes());
+  } finally {
+    privateKey.fill(0);
+  }
 }
 function verifyDekProof(dekPublicKey, message, signature) {
   try {
@@ -674,6 +826,165 @@ function verifyDekProof(dekPublicKey, message, signature) {
     return false;
   }
 }
+
+// src/hybrid-kem.ts
+import { sha256 as sha2562 } from "@noble/hashes/sha256";
+import { ml_kem768_x25519 } from "@noble/post-quantum/hybrid.js";
+var HYBRID_KEM_ALGORITHM = "X-Wing-AES-256-GCM";
+var HYBRID_KEM_PUBLIC_KEY_BYTES = 1216;
+var HYBRID_KEM_SECRET_KEY_BYTES = 32;
+var HYBRID_KEM_CIPHERTEXT_BYTES = 1120;
+var HKDF_INFO_HYBRID_WRAP = "heirvault-xwing-wrap-v1";
+function toArrayBuffer5(bytes) {
+  return bytes.buffer.slice(
+    bytes.byteOffset,
+    bytes.byteOffset + bytes.byteLength
+  );
+}
+function buildWrapAad(kemCiphertextB64, additionalData) {
+  return JSON.stringify([
+    HYBRID_KEM_ALGORITHM,
+    kemCiphertextB64,
+    additionalData ?? ""
+  ]);
+}
+async function deriveHybridWrappingKey(sharedSecret) {
+  const kekBytes = await hkdfExpand(sharedSecret, HKDF_INFO_HYBRID_WRAP, 32);
+  try {
+    return await crypto.subtle.importKey(
+      "raw",
+      toArrayBuffer5(kekBytes),
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+  } finally {
+    kekBytes.fill(0);
+  }
+}
+function generateHybridKemKeyPair() {
+  const { publicKey, secretKey } = ml_kem768_x25519.keygen();
+  try {
+    return {
+      algorithm: HYBRID_KEM_ALGORITHM,
+      publicKey: bytesToBase64(publicKey),
+      secretKey: bytesToBase64(secretKey)
+    };
+  } finally {
+    secretKey.fill(0);
+  }
+}
+function isValidHybridKemPublicKey(publicKeyB64) {
+  try {
+    return base64ToBytes(publicKeyB64).length === HYBRID_KEM_PUBLIC_KEY_BYTES;
+  } catch {
+    return false;
+  }
+}
+function isValidHybridKemSecretKey(secretKeyB64) {
+  try {
+    return base64ToBytes(secretKeyB64).length === HYBRID_KEM_SECRET_KEY_BYTES;
+  } catch {
+    return false;
+  }
+}
+function publicKeySafetyCode(publicKeyB64) {
+  const keyBytes = base64ToBytes(publicKeyB64);
+  if (keyBytes.length === 0) {
+    throw new Error("Public key is empty");
+  }
+  const digest = sha2562(keyBytes);
+  const hex = Array.from(digest.subarray(0, 16)).map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return (hex.match(/.{1,4}/g) ?? []).join(" ");
+}
+async function wrapKeyHybrid(rawKey, recipientPublicKeyB64, options) {
+  const publicKeyBytes = base64ToBytes(recipientPublicKeyB64);
+  if (publicKeyBytes.length !== HYBRID_KEM_PUBLIC_KEY_BYTES) {
+    throw new Error(
+      `Invalid X-Wing public key length: ${publicKeyBytes.length}`
+    );
+  }
+  const { cipherText, sharedSecret } = ml_kem768_x25519.encapsulate(publicKeyBytes);
+  try {
+    const kemCiphertext = bytesToBase64(cipherText);
+    const wrappingKey = await deriveHybridWrappingKey(sharedSecret);
+    const encrypted = await encryptBinary(rawKey, wrappingKey, {
+      additionalData: buildWrapAad(kemCiphertext, options?.additionalData)
+    });
+    return {
+      algorithm: HYBRID_KEM_ALGORITHM,
+      kemCiphertext,
+      ciphertext: bytesToBase64(encrypted.ciphertext),
+      iv: encrypted.iv
+    };
+  } finally {
+    sharedSecret.fill(0);
+  }
+}
+async function unwrapKeyHybrid(wrap, recipientSecretKeyB64, options) {
+  if (wrap.algorithm !== HYBRID_KEM_ALGORITHM) {
+    throw new Error("Unsupported hybrid key wrap algorithm");
+  }
+  const kemCiphertextBytes = base64ToBytes(wrap.kemCiphertext);
+  if (kemCiphertextBytes.length !== HYBRID_KEM_CIPHERTEXT_BYTES) {
+    throw new Error(
+      `Invalid X-Wing ciphertext length: ${kemCiphertextBytes.length}`
+    );
+  }
+  const secretKeyBytes = base64ToBytes(recipientSecretKeyB64);
+  if (secretKeyBytes.length !== HYBRID_KEM_SECRET_KEY_BYTES) {
+    secretKeyBytes.fill(0);
+    throw new Error(
+      `Invalid X-Wing secret key length: ${secretKeyBytes.length}`
+    );
+  }
+  let sharedSecret = null;
+  try {
+    sharedSecret = ml_kem768_x25519.decapsulate(
+      kemCiphertextBytes,
+      secretKeyBytes
+    );
+    const wrappingKey = await deriveHybridWrappingKey(sharedSecret);
+    return await decryptBinary(
+      base64ToBytes(wrap.ciphertext),
+      wrap.iv,
+      wrappingKey,
+      {
+        additionalData: buildWrapAad(
+          wrap.kemCiphertext,
+          options?.additionalData
+        )
+      }
+    );
+  } finally {
+    secretKeyBytes.fill(0);
+    sharedSecret?.fill(0);
+  }
+}
+function isNonEmptyString2(value) {
+  return typeof value === "string" && value.length > 0;
+}
+function parseHybridKeyWrap(raw) {
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("Invalid hybrid key wrap JSON");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("Invalid hybrid key wrap shape");
+  }
+  const wrap = parsed;
+  if (wrap.algorithm !== HYBRID_KEM_ALGORITHM || !isNonEmptyString2(wrap.kemCiphertext) || !isNonEmptyString2(wrap.ciphertext) || !isNonEmptyString2(wrap.iv)) {
+    throw new Error("Invalid hybrid key wrap fields");
+  }
+  return {
+    algorithm: HYBRID_KEM_ALGORITHM,
+    kemCiphertext: wrap.kemCiphertext,
+    ciphertext: wrap.ciphertext,
+    iv: wrap.iv
+  };
+}
 export {
   ARGON2_ITERATIONS,
   ARGON2_KEY_LENGTH,
@@ -682,8 +993,13 @@ export {
   ARGON2_SALT_LENGTH,
   HKDF_INFO_AUTH,
   HKDF_INFO_DEVICE,
+  HKDF_INFO_HYBRID_WRAP,
   HKDF_INFO_RECOVERY_AUTH,
   HKDF_INFO_VAULT_KEK,
+  HYBRID_KEM_ALGORITHM,
+  HYBRID_KEM_CIPHERTEXT_BYTES,
+  HYBRID_KEM_PUBLIC_KEY_BYTES,
+  HYBRID_KEM_SECRET_KEY_BYTES,
   PASSWORD_HARD_MAX_BYTES,
   PASSWORD_MAX_LENGTH,
   PASSWORD_MIN_LENGTH,
@@ -713,6 +1029,7 @@ export {
   encryptUtf8,
   encryptVaultSecret,
   exportDekRaw,
+  generateHybridKemKeyPair,
   generateRecoveryPhrase,
   generateVaultDek,
   generateVaultIdentity,
@@ -720,14 +1037,19 @@ export {
   hkdfExpand,
   hkdfExtractExpand,
   importDekFromRaw,
+  isCommonWeakPassword,
   isPasswordPolicySatisfied,
+  isValidHybridKemPublicKey,
+  isValidHybridKemSecretKey,
   isValidRecoveryPhrase,
   normalizePassword,
   normalizeRecoveryPhrase,
+  parseHybridKeyWrap,
   parseKeyWrap,
   parseVaultCrypto,
   passwordPolicyErrorMessage,
   preparePasswordForKdf,
+  publicKeySafetyCode,
   randomRecoverySalt,
   randomSaltArgon2,
   rewrapDekWithPassword,
@@ -742,12 +1064,14 @@ export {
   unlockVaultCrypto,
   unwrapDekWithKek,
   unwrapDekWithSecret,
+  unwrapKeyHybrid,
   utf8BytesToString,
   vaultFieldAad,
   vaultIdentityAad,
   verifyDekProof,
   wrapDekWithKek,
   wrapDekWithRecoveryPhrase,
-  wrapDekWithSecret
+  wrapDekWithSecret,
+  wrapKeyHybrid
 };
 //# sourceMappingURL=index.js.map
